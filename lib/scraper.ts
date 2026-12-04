@@ -402,6 +402,8 @@ async function tryJunoFlow(
         subjects,
         lastUpdated: new Date().toISOString(),
         threshold,
+        semester: latestTerm,
+        availableTerms: termNames,
       },
     };
   } catch (error) {
