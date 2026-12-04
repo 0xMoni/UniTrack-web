@@ -25,7 +25,7 @@ import { AttendanceData, StatusFilter as StatusFilterType, FetchResponse, Timeta
 import {
   STORAGE_KEY, CREDENTIALS_KEY, THRESHOLD_KEY, SUBJECT_THRESHOLDS_KEY,
   ERP_URL_KEY, TIMETABLE_KEY,
-  calculateStatus, getSubjectKey, getEffectiveThreshold,
+  calculateStatus, getSubjectKey, getEffectiveThreshold, sanitizeTimetable,
 } from '@/lib/utils';
 
 const STALE_THRESHOLD_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -93,7 +93,7 @@ export default function Home() {
         if (data.attendance) setAttendanceData(data.attendance);
         if (data.threshold) setThreshold(data.threshold);
         if (data.subjectThresholds) setSubjectThresholds(data.subjectThresholds);
-        if (data.timetable) setTimetable(data.timetable);
+        if (data.timetable) setTimetable(sanitizeTimetable(data.timetable, data.attendance?.subjects));
         if (data.erpUrl) setSavedErpUrl(data.erpUrl);
         if (data.premiumUntil) setPremiumUntil(data.premiumUntil);
         if (data.trialEndsAt) setTrialEndsAt(data.trialEndsAt);
@@ -113,7 +113,7 @@ export default function Home() {
         if (data.attendance) setAttendanceData(data.attendance);
         if (data.threshold) setThreshold(data.threshold);
         if (data.subjectThresholds) setSubjectThresholds(data.subjectThresholds);
-        if (data.timetable) setTimetable(data.timetable);
+        if (data.timetable) setTimetable(sanitizeTimetable(data.timetable, data.attendance?.subjects));
         if (data.erpUrl) setSavedErpUrl(data.erpUrl);
         if (data.premiumUntil) setPremiumUntil(data.premiumUntil);
         if (data.trialEndsAt) setTrialEndsAt(data.trialEndsAt);
@@ -139,7 +139,10 @@ export default function Home() {
               const localSubThresholds = JSON.parse(localStorage.getItem(SUBJECT_THRESHOLDS_KEY) || '{}');
               setSubjectThresholds(localSubThresholds);
 
-              const localTimetable = JSON.parse(localStorage.getItem(TIMETABLE_KEY) || '{}');
+              const localTimetable = sanitizeTimetable(
+                JSON.parse(localStorage.getItem(TIMETABLE_KEY) || '{}'),
+                parsed.subjects,
+              );
               setTimetable(localTimetable);
 
               const localErpUrl = localStorage.getItem(ERP_URL_KEY) || '';
@@ -185,6 +188,21 @@ export default function Home() {
     });
     return () => unsubscribe();
   }, [user]);
+
+  // ── Re-check the timetable whenever the subject list changes ──
+  // sanitizeTimetable only ran against the subjects cached at load. A refresh
+  // can bring in a different semester's subjects, and the timetable saved
+  // against the old codes would otherwise linger as entries that match no
+  // subject — phantom classes in the week strip and a wipe on next save.
+  useEffect(() => {
+    const subjects = attendanceData?.subjects;
+    if (!subjects || subjects.length === 0) return;
+    setTimetable(prev => {
+      const next = sanitizeTimetable(prev, subjects);
+      // Returning prev unchanged avoids a redundant Firestore write
+      return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+    });
+  }, [attendanceData]);
 
   // ── Save attendance to Firestore when it changes ──
   useEffect(() => {

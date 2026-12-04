@@ -41,68 +41,58 @@ interface DetectedForm {
   hiddenFields: Record<string, string>;
 }
 
-// ─── Semester ordering ───────────────────────────────────────────────
-//
-// The ERP returns attendance rows for every term the student has been
-// enrolled in, and we only want the current one. The array order is not a
-// reliable signal — JUNO does not guarantee the newest term comes last — so
-// read the semester number out of each term name and take the highest.
-
-const ROMAN_SEM: Record<string, number> = {
-  i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10,
+const ROMAN_SEMESTERS: Record<string, number> = {
+  i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8,
 };
 
-// Returns the semester number in a term name, or 0 if none is recognisable.
-// Handles "Semester 5", "SEM-5", "5th Sem", "Semester V", "V SEM", etc.
-export function semesterNumber(termName: string): number {
-  const t = (termName || '').toLowerCase();
+// Pulls a semester number out of strings like "5th Sem", "SEM-5", "Semester V"
+export function parseSemesterNumber(raw: string): number | null {
+  if (!raw) return null;
+  const s = raw.toLowerCase();
 
-  const digit =
-    t.match(/sem(?:ester)?\s*[-_ ]?\s*(\d{1,2})/) ||
-    t.match(/(\d{1,2})\s*(?:st|nd|rd|th)?\s*[-_ ]?\s*sem/);
-  if (digit) return parseInt(digit[1], 10);
-
-  const roman =
-    t.match(/sem(?:ester)?\s*[-_ ]?\s*([ivx]{1,5})\b/) ||
-    t.match(/\b([ivx]{1,5})\s*[-_ ]?\s*sem/);
-  if (roman) return ROMAN_SEM[roman[1]] ?? 0;
-
-  return 0;
-}
-
-// Picks the most recent term. Falls back to the previous positional
-// behaviour when no term name carries a readable semester number, so an
-// unfamiliar ERP label format can never make this worse than before.
-export function pickLatestTerm(termNames: string[]): string {
-  if (termNames.length <= 1) return termNames[0];
-
-  let best: string | null = null;
-  let bestSem = 0;
-  for (const name of termNames) {
-    const sem = semesterNumber(name);
-    if (sem > bestSem) {
-      bestSem = sem;
-      best = name;
-    }
+  // "5th sem" / "sem 5" / "semester-5"
+  const labelled = s.match(/(\d{1,2})\s*(?:st|nd|rd|th)?\s*sem|sem(?:ester)?\s*[-\u2013]?\s*(\d{1,2})/);
+  if (labelled) {
+    const n = parseInt(labelled[1] ?? labelled[2], 10);
+    if (n >= 1 && n <= 12) return n;
   }
 
-  return best ?? termNames[termNames.length - 1];
+  // A bare 1-2 digit number; \b...\b keeps years like 2026 out
+  const bare = s.match(/\b(\d{1,2})\b/);
+  if (bare) {
+    const n = parseInt(bare[1], 10);
+    if (n >= 1 && n <= 12) return n;
+  }
+
+  // Roman numerals, longest first so "vii" doesn't match as "v"
+  const roman = s.match(/\b(viii|vii|vi|iv|v|iii|ii|i)\b/);
+  if (roman) return ROMAN_SEMESTERS[roman[1]] ?? null;
+
+  return null;
 }
 
-// Resolves which term the student is currently in, without ever asking them.
-//
-// The ERP's academic-info endpoint reports the current semester directly, so
-// trust that first — it is authoritative and survives odd term orderings,
-// backlogs and re-registrations. Only when it is missing or unreadable do we
-// fall back to inferring the newest term from the attendance rows.
-export function resolveCurrentTerm(termNames: string[], erpSemesterName?: string): string {
-  const declared = semesterNumber(erpSemesterName || '');
-  if (declared > 0) {
-    const match = termNames.find(t => semesterNumber(t) === declared);
+// The ERP does not guarantee an order for its term rows, so taking the last one
+// can land on a previous semester. Trust the ERP's own current semester first,
+// then the highest semester number, and only then fall back to arrival order.
+export function pickCurrentTerm(termNames: string[], semesterName: string): string {
+  const target = parseSemesterNumber(semesterName);
+  if (target !== null) {
+    const match = termNames.find(t => parseSemesterNumber(t) === target);
     if (match) return match;
   }
 
-  return pickLatestTerm(termNames);
+  let best: string | null = null;
+  let bestNumber = -1;
+  for (const term of termNames) {
+    const n = parseSemesterNumber(term);
+    if (n !== null && n > bestNumber) {
+      bestNumber = n;
+      best = term;
+    }
+  }
+  if (best) return best;
+
+  return termNames[termNames.length - 1];
 }
 
 // Simple cookie jar
@@ -256,8 +246,6 @@ async function tryJunoFlow(
     // Step 4: Run academic info, name parse, and speculative attendance fetch in parallel
     let studentName = 'Student';
     let rollNo = '';
-    // What the ERP itself says the student's current semester is.
-    let erpSemesterName = '';
 
     const dashHtml = await dashboard.text();
 
@@ -316,9 +304,11 @@ async function tryJunoFlow(
 
     const [speculativeResult, academicResult] = await Promise.all([speculativeFetch, academicFetch]);
 
+    let currentSemesterName = '';
+
     if (academicResult) {
       rollNo = academicResult.rollNo;
-      erpSemesterName = academicResult.semesterName;
+      currentSemesterName = academicResult.semesterName;
       if (academicResult.name && studentName === 'Student') {
         studentName = academicResult.name.replace(/\s+/g, ' ').trim();
       }
@@ -380,9 +370,9 @@ async function tryJunoFlow(
       return { success: false, error: 'No attendance data found — your ERP account may not have any attendance records yet' };
     }
 
-    // Filter to the student's current semester
+    // Filter to the current semester
     const termNames = [...new Set(subjectData.map(s => s.termName))];
-    const latestTerm = resolveCurrentTerm(termNames, erpSemesterName);
+    const latestTerm = pickCurrentTerm(termNames, currentSemesterName);
     const currentSemData = subjectData.filter(s => s.termName === latestTerm);
 
     const subjects: Subject[] = currentSemData.map((s) => {
